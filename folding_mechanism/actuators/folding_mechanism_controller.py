@@ -2,7 +2,7 @@ from typing import Any
 
 from .can_feedback_client import CanFeedbackClient
 from .folding_mechanism_solver import FoldingMechanismSolver
-from folding_mechanism.protocol import FoldMotorMode, FoldMotorProtocol
+from protocol import FoldMotorMode, FoldMotorProtocol
 
 
 class Controller:

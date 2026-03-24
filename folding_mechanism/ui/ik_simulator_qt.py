@@ -1,4 +1,6 @@
 import math
+import os
+import sys
 
 try:
     from PyQt5.QtCore import Qt, QTimer
@@ -41,7 +43,12 @@ except ImportError:
     )
     QT_BACKEND = "PySide6"
 
-from folding_mechanism.algorithm.planar_3r_kinematics import (
+_current_dir = os.path.dirname(os.path.abspath(__file__))
+_package_root = os.path.dirname(_current_dir)
+if _package_root not in sys.path:
+    sys.path.insert(0, _package_root)
+
+from algorithm.planar_3r_kinematics import (
     ArmLengths,
     DEFAULT_MOTOR_LIMITS_DEG,
     IKCandidate,

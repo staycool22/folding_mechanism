@@ -1,6 +1,16 @@
+import os
+import sys
 import time
-from folding_mechanism.can_box.tzcan.devices.base import CANMessageTransmitter
-import folding_mechanism.can_box.tzcan.devices.tzethcan
+
+_current_dir = os.path.dirname(os.path.abspath(__file__))
+_package_root = os.path.dirname(_current_dir)
+_can_box_dir = os.path.join(_package_root, "can-box")
+for _p in (_package_root, _can_box_dir):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from tzcan.devices.base import CANMessageTransmitter
+import tzcan.devices.tzethcan
 
 def main():
     print("开始初始化 TZETHCAN 设备...")

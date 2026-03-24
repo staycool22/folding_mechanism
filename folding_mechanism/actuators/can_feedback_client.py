@@ -1,8 +1,15 @@
 import time
+from pathlib import Path
+import sys
 
-from folding_mechanism.can_box.tzcan.devices.base import CANMessageTransmitter
-import folding_mechanism.can_box.tzcan.devices.tzethcan
-from folding_mechanism.protocol import FoldMotorProtocol
+_package_root = Path(__file__).resolve().parent.parent
+_can_box_dir = _package_root / "can-box"
+if str(_can_box_dir) not in sys.path:
+    sys.path.insert(0, str(_can_box_dir))
+
+from tzcan.devices.base import CANMessageTransmitter
+import tzcan.devices.tzethcan
+from protocol import FoldMotorProtocol
 
 
 class CanFeedbackClient:

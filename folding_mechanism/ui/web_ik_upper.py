@@ -1,10 +1,19 @@
 import json
 import math
+import os
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from folding_mechanism.algorithm.planar_3r_kinematics import DEFAULT_MOTOR_LIMITS_DEG
-from folding_mechanism.actuators import CanFeedbackClient, Controller, FoldingMechanismSolver
+_current_dir = os.path.dirname(os.path.abspath(__file__))
+_package_root = os.path.dirname(_current_dir)
+_can_box_dir = os.path.join(_package_root, "can-box")
+for _p in (_package_root, _can_box_dir):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from algorithm.planar_3r_kinematics import DEFAULT_MOTOR_LIMITS_DEG
+from actuators import CanFeedbackClient, Controller, FoldingMechanismSolver
 
 
 def _angle_diff_deg(a: float, b: float) -> float:

@@ -1,7 +1,7 @@
 import math
 from typing import Any
 
-from folding_mechanism.algorithm.planar_3r_kinematics import (
+from algorithm.planar_3r_kinematics import (
     ArmLengths,
     DEFAULT_MOTOR_LIMITS_DEG,
     MotorAngleLimitsDeg,
