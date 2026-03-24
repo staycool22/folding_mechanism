@@ -1,15 +1,6 @@
-import sys
-import os
 import time
-
-# 添加 can-box 目录到 sys.path 以便导入 tzcan
-current_dir = os.path.dirname(os.path.abspath(__file__))
-can_box_dir = os.path.join(current_dir, 'can-box')
-if can_box_dir not in sys.path:
-    sys.path.append(can_box_dir)
-
-from tzcan.devices.base import CANMessageTransmitter
-import tzcan.devices.tzethcan  # 导入以注册 TZETHCAN
+from folding_mechanism.can_box.tzcan.devices.base import CANMessageTransmitter
+import folding_mechanism.can_box.tzcan.devices.tzethcan
 
 def main():
     print("开始初始化 TZETHCAN 设备...")

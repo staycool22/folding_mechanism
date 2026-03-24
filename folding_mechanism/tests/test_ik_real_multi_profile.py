@@ -1,19 +1,7 @@
 import math
-import os
-import sys
 import time
-
-current_dir = os.path.dirname(os.path.abspath(__file__))
-can_box_dir = os.path.join(current_dir, "can-box")
-if can_box_dir not in sys.path:
-    sys.path.append(can_box_dir)
-
-protocol_dir = os.path.join(current_dir, "protocol")
-if protocol_dir not in sys.path:
-    sys.path.append(protocol_dir)
-
-from foldmotor_protocol import FoldMotorMode, FoldMotorProtocol
-from algorithm.planar_3r_kinematics import (
+from folding_mechanism.protocol import FoldMotorMode, FoldMotorProtocol
+from folding_mechanism.algorithm.planar_3r_kinematics import (
     ArmLengths,
     DEFAULT_MOTOR_LIMITS_DEG,
     inverse_kinematics,
@@ -21,8 +9,8 @@ from algorithm.planar_3r_kinematics import (
     motor_limits_deg_to_joint_limits,
     solve_all_inverse_kinematics,
 )
-from tzcan.devices.base import CANMessageTransmitter
-import tzcan.devices.tzethcan
+from folding_mechanism.can_box.tzcan.devices.base import CANMessageTransmitter
+import folding_mechanism.can_box.tzcan.devices.tzethcan
 
 
 CONFIG = {

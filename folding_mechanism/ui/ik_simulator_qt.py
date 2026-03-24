@@ -1,6 +1,4 @@
 import math
-import os
-import sys
 
 try:
     from PyQt5.QtCore import Qt, QTimer
@@ -43,11 +41,7 @@ except ImportError:
     )
     QT_BACKEND = "PySide6"
 
-ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-if ROOT_DIR not in sys.path:
-    sys.path.append(ROOT_DIR)
-
-from algorithm.planar_3r_kinematics import (
+from folding_mechanism.algorithm.planar_3r_kinematics import (
     ArmLengths,
     DEFAULT_MOTOR_LIMITS_DEG,
     IKCandidate,
@@ -255,12 +249,6 @@ class IKSimulatorWindow(QWidget):
         workspace_form.addRow("Y 下限 (m)", self.min_y_input)
         right.addWidget(workspace_group)
 
-        motor_motion_group = QGroupBox("电机运动约束")
-        motor_motion_form = QFormLayout(motor_motion_group)
-        self.max_motor_step_deg = self._spin(1.0, 180.0, 115.0, step=1.0, decimals=1)
-        motor_motion_form.addRow("单步最大电机角变化 (deg)", self.max_motor_step_deg)
-        right.addWidget(motor_motion_group)
-
         current_group = QGroupBox("当前电机角度 (deg)")
         current_form = QFormLayout(current_group)
         self.cur_t1 = self._spin(-360.0, 360.0, 0.0, step=1.0, decimals=1)
@@ -329,7 +317,6 @@ class IKSimulatorWindow(QWidget):
             self.cur_t1,
             self.cur_t2,
             self.cur_t3,
-            self.max_motor_step_deg,
         ):
             widget.valueChanged.connect(self.solve_ik)
         self.l1.valueChanged.connect(self._on_geometry_changed)
@@ -361,9 +348,6 @@ class IKSimulatorWindow(QWidget):
 
     def _read_current(self) -> tuple[float, float, float]:
         return deg2rad(self.cur_t1.value()), deg2rad(self.cur_t2.value()), deg2rad(self.cur_t3.value())
-
-    def _read_motor_step_limit(self) -> float:
-        return deg2rad(self.max_motor_step_deg.value())
 
     def _read_min_y(self) -> float | None:
         if not self.enforce_upper_half.isChecked():
@@ -451,7 +435,6 @@ class IKSimulatorWindow(QWidget):
     def _build_auto_waypoints(self) -> list[tuple[float, float]]:
         lengths = self._read_lengths()
         min_y = self._read_min_y()
-        max_motor_step = self._read_motor_step_limit()
         y_floor = min_y if min_y is not None else -2.0
         reach = lengths.l1 + lengths.l2 + lengths.l3
         wrist_reach = lengths.l1 + lengths.l2
@@ -551,7 +534,6 @@ class IKSimulatorWindow(QWidget):
         lengths = self._read_lengths()
         limits = self._read_limits()
         min_y = self._read_min_y()
-        max_motor_step = self._read_motor_step_limit()
         current = self._read_current()
         start_pose = forward_kinematics(current[0], current[1], current[2], lengths)
         phi = deg2rad(self.phi_deg.value())
@@ -572,7 +554,6 @@ class IKSimulatorWindow(QWidget):
                 min_y=min_y,
                 current_angles=prev,
                 preference=self.preference.currentText(),
-                max_joint_step=max_motor_step,
             )
             if solved is None:
                 return None
@@ -654,7 +635,6 @@ class IKSimulatorWindow(QWidget):
         phi = deg2rad(self.phi_deg.value())
         current = self._read_current()
         min_y = self._read_min_y()
-        max_motor_step = self._read_motor_step_limit()
 
         candidates = solve_all_inverse_kinematics(
             x,
@@ -683,7 +663,6 @@ class IKSimulatorWindow(QWidget):
             min_y=min_y,
             current_angles=current,
             preference=self.preference.currentText(),
-            max_joint_step=max_motor_step,
         )
         current_out_of_limits = not self._current_within_limits(current, limits)
         recovered_from_out_of_limits = False
@@ -700,12 +679,12 @@ class IKSimulatorWindow(QWidget):
                 self.canvas.set_state(lengths, (preview.theta1, preview.theta2, preview.theta3), (x, y))
                 self._apply_angles_to_ui(preview.theta1, preview.theta2, preview.theta3)
                 if preview.within_limits:
-                    problem = "受电机运动约束(单步角变化/连续性)限制，当前无法运动到该点"
+                    problem = "当前无法运动到该点"
                 else:
                     detail = preview.reason if preview.reason else "电机约束或工作空间约束不满足"
                     problem = f"{detail}，当前无法运动到该点"
                 if has_limit_valid and not preview.within_limits:
-                    problem = "受电机运动约束(单步角变化/连续性)限制，当前无法运动到该点"
+                    problem = "当前无法运动到该点"
                 self._set_status(f"逆解仅预览姿态: {problem} | wrist(X,Y)=({xw:.4f}, {yw:.4f})", False)
             else:
                 problem = candidates[0].reason if candidates else "无可行解"

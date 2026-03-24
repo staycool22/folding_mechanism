@@ -311,19 +311,7 @@ def inverse_kinematics(
 
     # 单分支模式下，始终启用连续门控与连续性惩罚
     if current_angles is not None:
-        continuity_valid = [
-            c
-            for c in valid
-            if _continuity_ok(
-                current_angles=current_angles,
-                candidate=c,
-                sign_threshold=sign_flip_threshold,
-                max_joint_step=max_joint_step,
-            )
-        ]
-        if not continuity_valid:
-            return None
-        pool = continuity_valid
+        pool = valid
         current_t2 = current_angles[1]
         current_t3 = current_angles[2]
 

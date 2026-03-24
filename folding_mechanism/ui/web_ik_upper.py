@@ -1,23 +1,12 @@
 import json
 import math
-import os
-import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-current_dir = os.path.dirname(os.path.abspath(__file__))
-can_box_dir = os.path.join(current_dir, "can-box")
-if can_box_dir not in sys.path:
-    sys.path.append(can_box_dir)
-protocol_dir = os.path.join(current_dir, "protocol")
-if protocol_dir not in sys.path:
-    sys.path.append(protocol_dir)
-
-from foldmotor_protocol import FoldMotorMode, FoldMotorProtocol
-from tzcan.devices.base import CANMessageTransmitter
-import tzcan.devices.tzethcan
-from algorithm.planar_3r_kinematics import (
+from folding_mechanism.protocol import FoldMotorMode, FoldMotorProtocol
+from folding_mechanism.can_box.tzcan.devices.base import CANMessageTransmitter
+import folding_mechanism.can_box.tzcan.devices.tzethcan
+from folding_mechanism.algorithm.planar_3r_kinematics import (
     ArmLengths,
     DEFAULT_MOTOR_LIMITS_DEG,
     MotorAngleLimitsDeg,
@@ -60,7 +49,6 @@ class App:
             "profile_acc_rpms": 1000.0,
             "ff_speed_rpm": 10.0,
             "timeout_sec": 20.0,
-            "max_step_deg": 115.0,
             "auto_read_current": True,
             "ignore_continuity": True,
             "singular_home_fallback": True,
@@ -115,6 +103,12 @@ class App:
             math.radians(float(self.runtime["current_l2_deg"])),
             math.radians(float(self.runtime["current_l3_deg"])),
         )
+
+    def _pick_preview_candidate(self, candidates):
+        reachable = [c for c in candidates if c.reachable]
+        if not reachable:
+            return None
+        return min(reachable, key=lambda c: c.residual)
 
     def _open_can(self):
         tx_class, m_dev, ch0, _ = CANMessageTransmitter.open(
@@ -204,7 +198,6 @@ class App:
             lengths=lengths,
             limits=limits,
             current_angles=current if use_continuity else None,
-            max_joint_step=math.radians(float(cfg["max_step_deg"])),
         )
         fallback_angles_deg = None
         cands = solve_all_inverse_kinematics(
@@ -226,6 +219,7 @@ class App:
             }
             for c in cands
         ]
+        preview = self._pick_preview_candidate(cands)
         if solved is None:
             for c in cands:
                 c2_deg = math.degrees(c.theta2)
@@ -237,10 +231,35 @@ class App:
                         self.runtime["last_message"] = "触发奇异点回退，使用90/0/0"
                     break
             if fallback_angles_deg is None:
-                self.runtime["last_message"] = "IK失败"
-                self.runtime["solved_l1_deg"] = None
-                self.runtime["solved_l2_deg"] = None
-                self.runtime["solved_l3_deg"] = None
+                if preview is not None:
+                    l1_preview = math.degrees(preview.theta1)
+                    l2_preview = math.degrees(preview.theta2)
+                    l3_preview = math.degrees(preview.theta3)
+                    self.runtime["solved_l1_deg"] = l1_preview
+                    self.runtime["solved_l2_deg"] = l2_preview
+                    self.runtime["solved_l3_deg"] = l3_preview
+                    self.runtime["visual_theta1_deg"] = l1_preview
+                    self.runtime["visual_theta2_deg"] = l2_preview
+                    self.runtime["visual_theta3_deg"] = l3_preview
+                    self.runtime["within_limits"] = bool(preview.within_limits)
+                    has_limit_valid = any(c.reachable and c.within_limits for c in cands)
+                    if preview.within_limits:
+                        problem = "当前无法运动到该点"
+                    else:
+                        detail = preview.reason if preview.reason else "电机约束或工作空间约束不满足"
+                        problem = f"{detail}，当前无法运动到该点"
+                    if has_limit_valid and not preview.within_limits:
+                        problem = "当前无法运动到该点"
+                    self.runtime["last_message"] = f"IK仅预览姿态: {problem}"
+                else:
+                    self.runtime["last_message"] = "IK失败"
+                    self.runtime["solved_l1_deg"] = None
+                    self.runtime["solved_l2_deg"] = None
+                    self.runtime["solved_l3_deg"] = None
+                    self.runtime["within_limits"] = False
+                    self.runtime["visual_theta1_deg"] = cur_l1
+                    self.runtime["visual_theta2_deg"] = cur_l2
+                    self.runtime["visual_theta3_deg"] = cur_l3
                 return None
         if fallback_angles_deg is not None:
             l1_deg, l2_deg, l3_deg = fallback_angles_deg
@@ -260,6 +279,7 @@ class App:
         self.runtime["visual_theta3_deg"] = l3_deg
         self.runtime["last_message"] = "IK成功" if within else "IK结果超限"
         if not within:
+            self.runtime["last_message"] = "IK仅预览姿态: 电机约束超限，当前无法运动到该点"
             return None
         return l1_deg, l2_deg, l3_deg, sign_by_dev
 
@@ -330,6 +350,34 @@ class App:
         with self.lock:
             return {"config": self.config, "runtime": self.runtime}
 
+    def snapshot_brief(self):
+        with self.lock:
+            c = self.config
+            r = self.runtime
+            return {
+                "config": {
+                    "l1_len_m": c["l1_len_m"],
+                    "l2_len_m": c["l2_len_m"],
+                    "l3_len_m": c["l3_len_m"],
+                    "target_x_m": c["target_x_m"],
+                    "target_y_m": c["target_y_m"],
+                },
+                "runtime": {
+                    "last_message": r["last_message"],
+                    "last_can_result": r["last_can_result"],
+                    "visual_theta1_deg": r["visual_theta1_deg"],
+                    "visual_theta2_deg": r["visual_theta2_deg"],
+                    "visual_theta3_deg": r["visual_theta3_deg"],
+                    "current_l1_deg": r["current_l1_deg"],
+                    "current_l2_deg": r["current_l2_deg"],
+                    "current_l3_deg": r["current_l3_deg"],
+                    "solved_l1_deg": r["solved_l1_deg"],
+                    "solved_l2_deg": r["solved_l2_deg"],
+                    "solved_l3_deg": r["solved_l3_deg"],
+                    "within_limits": r["within_limits"],
+                },
+            }
+
     def update_config(self, patch: dict):
         with self.lock:
             for k, v in patch.items():
@@ -367,7 +415,7 @@ pre{white-space:pre-wrap;background:#0f1319;padding:8px;border:1px solid #334}
 </style></head>
 <body><div class="wrap"><div class="left">
 <canvas id="cv" width="900" height="620"></canvas>
-<div><button onclick="solve()">求解</button><button onclick="move()">下发运动</button><button onclick="refreshState()">刷新</button></div>
+<div><button onclick="solve()">求解</button><button onclick="move()">下发运动</button><button onclick="refreshStateFull()">刷新配置</button></div>
 <pre id="status"></pre>
 </div><div class="right">
 <h3>目标</h3>
@@ -382,16 +430,19 @@ L2Min <input id="l2_min_deg"/> L2Max <input id="l2_max_deg"/><br/>
 L3Min <input id="l3_min_deg"/> L3Max <input id="l3_max_deg"/><br/>
 Enable <input id="enable"/> Brake <input id="brake_release"/><br/>
 Acc <input id="profile_acc_rpms"/> FF <input id="ff_speed_rpm"/><br/>
-Timeout <input id="timeout_sec"/> MaxStep <input id="max_step_deg"/><br/>
+Timeout <input id="timeout_sec"/><br/>
 AutoRead <input id="auto_read_current"/> IgnoreCont <input id="ignore_continuity"/> Fallback <input id="singular_home_fallback"/><br/>
 CurL1 <input id="manual_cur_l1_deg"/> CurL2 <input id="manual_cur_l2_deg"/> CurL3 <input id="manual_cur_l3_deg"/><br/>
 <button onclick="saveCfg()">保存配置</button>
 <h3>状态</h3>
+显示完整JSON <input id="show_full_json" value="false"/>
 <pre id="json"></pre>
 </div></div>
 <script>
 let state=null;
-const ids=["l1_id","l2_id","l3_id","invert_l1","invert_l2","invert_l3","l1_len_m","l2_len_m","l3_len_m","l1_min_deg","l1_max_deg","l2_min_deg","l2_max_deg","l3_min_deg","l3_max_deg","target_x_m","target_y_m","target_phi_deg","enable","brake_release","profile_acc_rpms","ff_speed_rpm","timeout_sec","max_step_deg","auto_read_current","ignore_continuity","singular_home_fallback","manual_cur_l1_deg","manual_cur_l2_deg","manual_cur_l3_deg"];
+let pollTimer=null;
+let polling=false;
+const ids=["l1_id","l2_id","l3_id","invert_l1","invert_l2","invert_l3","l1_len_m","l2_len_m","l3_len_m","l1_min_deg","l1_max_deg","l2_min_deg","l2_max_deg","l3_min_deg","l3_max_deg","target_x_m","target_y_m","target_phi_deg","enable","brake_release","profile_acc_rpms","ff_speed_rpm","timeout_sec","auto_read_current","ignore_continuity","singular_home_fallback","manual_cur_l1_deg","manual_cur_l2_deg","manual_cur_l3_deg"];
 async function api(path,method="GET",body=null){const r=await fetch(path,{method,headers:{"Content-Type":"application/json"},body:body?JSON.stringify(body):null});return await r.json();}
 function draw(){
  if(!state) return;
@@ -410,26 +461,50 @@ function draw(){
  [p0,p1,p2,p3].forEach(q=>{ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(q[0],q[1],4,0,Math.PI*2);ctx.fill();});
  ctx.fillStyle="#ff4e4e";ctx.beginPath();ctx.arc(pt[0],pt[1],5,0,Math.PI*2);ctx.fill();
 }
-function bind(){
+function bindFull(){
  const c=state.config;
  ids.forEach(k=>{document.getElementById(k).value=String(c[k]);});
  document.getElementById("status").textContent=`${state.runtime.last_message||""}\n${state.runtime.last_can_result||""}`;
- document.getElementById("json").textContent=JSON.stringify(state,null,2);
+ const showJson=String(document.getElementById("show_full_json").value).toLowerCase()==="true";
+ document.getElementById("json").textContent=showJson?JSON.stringify(state,null,2):JSON.stringify({config:state.config,runtime:state.runtime});
  draw();
 }
-async function refreshState(){state=await api("/api/state");bind();}
+function mergeBrief(brief){
+ if(!state){state={config:{},runtime:{}};}
+ state.config={...state.config,...brief.config};
+ state.runtime={...state.runtime,...brief.runtime};
+}
+function bindBrief(){
+ if(!state) return;
+ document.getElementById("status").textContent=`${state.runtime.last_message||""}\n${state.runtime.last_can_result||""}`;
+ const showJson=String(document.getElementById("show_full_json").value).toLowerCase()==="true";
+ document.getElementById("json").textContent=showJson?JSON.stringify(state,null,2):JSON.stringify({runtime:state.runtime});
+ draw();
+}
+async function refreshStateFull(){state=await api("/api/state");bindFull();}
+async function refreshStateBrief(){const brief=await api("/api/state/brief");mergeBrief(brief);bindBrief();}
+async function pollBrief(){
+ if(polling) return;
+ polling=true;
+ try{await refreshStateBrief();}catch(e){}
+ polling=false;
+}
+function startPolling(){
+ if(pollTimer) clearInterval(pollTimer);
+ pollTimer=setInterval(pollBrief,1200);
+}
 async function saveCfg(){
  const patch={}; ids.forEach(k=>{let v=document.getElementById(k).value; if(["true","false"].includes(v.toLowerCase())) v=(v.toLowerCase()==="true"); else if(v!==""&&!Number.isNaN(Number(v))) v=Number(v); patch[k]=v;});
- await api("/api/config","POST",patch); await refreshState();
+ await api("/api/config","POST",patch); await refreshStateFull();
 }
 async function updateTarget(){
  const x=Number(document.getElementById("target_x_m").value), y=Number(document.getElementById("target_y_m").value);
- await api("/api/target","POST",{x,y}); await refreshState();
+ await api("/api/target","POST",{x,y}); await refreshStateBrief();
 }
-async function solve(){await api("/api/solve","POST",{}); await refreshState();}
-async function move(){await api("/api/move","POST",{}); await refreshState();}
+async function solve(){await api("/api/solve","POST",{}); await refreshStateBrief();}
+async function move(){await api("/api/move","POST",{}); await refreshStateBrief();}
 document.getElementById("cv").addEventListener("click", async (e)=>{const r=e.target.getBoundingClientRect();const ox=e.target.width/2, oy=e.target.height/2+140, s=380; const x=(e.offsetX-ox)/s, y=(oy-e.offsetY)/s; await api("/api/target","POST",{x,y}); await solve();});
-refreshState();
+refreshStateFull().then(startPolling);
 </script></body></html>"""
 
 
@@ -456,6 +531,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/state":
             self._json(200, APP.snapshot())
+            return
+        if self.path == "/api/state/brief":
+            self._json(200, APP.snapshot_brief())
             return
         self._json(404, {"error": "not found"})
 

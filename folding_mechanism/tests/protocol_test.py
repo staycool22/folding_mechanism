@@ -1,22 +1,7 @@
-import sys
-import os
 import time
-
-# 添加 can-box 目录到 sys.path 以便导入 tzcan
-current_dir = os.path.dirname(os.path.abspath(__file__))
-can_box_dir = os.path.join(current_dir, 'can-box')
-if can_box_dir not in sys.path:
-    sys.path.append(can_box_dir)
-
-# 添加 protocol 目录以便导入配置协议
-protocol_dir = os.path.join(current_dir, 'protocol')
-if protocol_dir not in sys.path:
-    sys.path.append(protocol_dir)
-
-from foldmotor_protocol import FoldMotorProtocol, FoldMotorMode
-from tzcan.devices.base import CANMessageTransmitter
-import tzcan.devices.tzethcan
-from foldmotor_config_protocol import FoldMotorConfigProtocol, PARAMETERS
+from folding_mechanism.can_box.tzcan.devices.base import CANMessageTransmitter
+import folding_mechanism.can_box.tzcan.devices.tzethcan
+from folding_mechanism.protocol import FoldMotorConfigProtocol, FoldMotorMode, FoldMotorProtocol, PARAMETERS
 
 # 全局 TX 句柄
 global_tx = None

@@ -1,4 +1,3 @@
-import os
 import sys
 import time
 from typing import Tuple, List
@@ -13,18 +12,9 @@ if msvcrt is None:
     import termios
     import tty
 
-current_dir = os.path.dirname(os.path.abspath(__file__))
-can_box_dir = os.path.join(current_dir, "can-box")
-protocol_dir = os.path.join(current_dir, "protocol")
-if can_box_dir not in sys.path:
-    sys.path.append(can_box_dir)
-if protocol_dir not in sys.path:
-    sys.path.append(protocol_dir)
-
-from foldmotor_protocol import FoldMotorProtocol, FoldMotorMode
-from foldmotor_config_protocol import FoldMotorConfigProtocol
-from tzcan.devices.base import CANMessageTransmitter
-import tzcan.devices.tzethcan
+from folding_mechanism.protocol import FoldMotorConfigProtocol, FoldMotorMode, FoldMotorProtocol
+from folding_mechanism.can_box.tzcan.devices.base import CANMessageTransmitter
+import folding_mechanism.can_box.tzcan.devices.tzethcan
 
 global_tx = None
 global_m_dev = None
@@ -46,7 +36,11 @@ def read_key_nonblocking() -> str:
     if msvcrt is not None:
         if not msvcrt.kbhit():
             return ""
-        return msvcrt.getwch().lower()
+        while msvcrt.kbhit():
+            key = msvcrt.getwch()
+            if key in ("q", "Q", "ｑ", "Ｑ"):
+                return "q"
+        return ""
     fd = sys.stdin.fileno()
     old_settings = termios.tcgetattr(fd)
     try:
@@ -54,7 +48,10 @@ def read_key_nonblocking() -> str:
         readable, _, _ = select.select([sys.stdin], [], [], 0)
         if not readable:
             return ""
-        return sys.stdin.read(1).lower()
+        key = sys.stdin.read(1)
+        if key in ("q", "Q", "ｑ", "Ｑ"):
+            return "q"
+        return ""
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
 
@@ -123,7 +120,7 @@ def cmd_profile_velocity_loop(dev_id: int) -> None:
         target_p2=accel_rpms,
         ff_p=0
     )
-    print("开始循环发送轮廓速度指令，按 q 停止并回到主菜单。")
+    print("开始循环发送轮廓速度指令，按一次 q 停止并回到主菜单。")
     count = 0
     while True:
         send_frame(can_id, data, canfd_mode=True, brs=1)

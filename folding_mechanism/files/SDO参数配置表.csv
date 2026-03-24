@@ -1,0 +1,33 @@
+﻿---,参数字典,参数名称,主索引,子索引,权限,数据类型,默认值（十进制）,最小值,最大值,单位,说明
+0,Can Node ID,CAN节点ID,0x2530,0x00,RW,UINT32,1,1,127,-,修改完成后需要重启生效;
+1,Can Baudrate,CAN数据段通讯波特率,0x2540,0x00,RW,UINT32,1,1,3,-,说明：1-5M，2-4M，3-2M，4-1M;
+2,Zero set,设置电机输出端零位,0x2531,0x00,RW,UINT32,0,0,2,-,写入零位是电机需要在去使能的状态，写1时设置零位
+3,TorqueFlux_P,电流环P参数,0x2532,0x00,RW,UINT32,-,0,32768,-,
+4,TorqueFlux_I,电流环I参数,0x2533,0x00,RW,UINT32,-,0,32768,-,
+5,Velocity_P,速度环P参数,0x2534,0x00,RW,UINT32,-,0,32768,-,
+6,Velocity_I,速断环I参数,0x2535,0x00,RW,UINT32,-,0,32768,-,
+7,Position_P,位置环P参数,0x2536,0x00,RW,UINT32,-,0,32768,-,
+8,Position_I,位置环I参数,0x2537,0x00,RW,UINT32,-,0,32768,-,
+9,maxTorque,电机峰值电流,0x2538,0x00,RW,UINT32,-,0,32768,mA,
+10,Flash cobe,Flash保存参数代码,0x2539,0x00,RW,UINT32,0,0,4294967295,-,说明：1-断电保存设置的电机参数 2-设置电机正限位 4-设置电机负限位
+11,MOS_Temper,驱动器温度,0x2662,0x00,RO,UINT32,-,-400,1500,0.1°,
+12,Motor_Temper,电机线圈温度,0x2663,0x00,RO,UINT32,-,-400,1500,0.1°,
+13,Error Code,错误码,0x603F,0x00,RO,UNS16,0,0,65535,-,0x0001:过压 0x0002：欠压  0x0004：过温报错 0x0008：堵转 0x0010：过载  0x0020：飞车保护（超过最大速度） 0x0040：正限位保护  0x0080：负限位保护  0x0100：电机的SSI编码器读取错误
+14,DS402 Controlword,402控制字,0x6040,0x00,RW,UNS16,0,0,65535,-,
+15,DS402 Statusword,402状态字,0x6041,0x00,RO,UNS16,0,0,65535,,
+16,Torque Target Value,电流环目标值,0x6071,0x00,RW,INTEGER16,0,-32768,32767,mA,
+17,Current Actual Value,电流当前值,0x6078,0x00,RO,INTEGER16,0,-32768,32767,mA,
+18,Bus Voltage Actual Value,母线电压当前值,0x6079,0x00,RO,UNS32,0,0,4294967295,0.1V,
+19,Load Position Target Value,负载端位置目标值,0x607A,0x00,RW,INTEGER32,0,-32767,32768,cnt,
+20,Load Position Lower Limit,负载位置下限,0x607D,0x01,RW,INTEGER32,-32767,-32767,32768,cnt,
+21,Load Position Upper Limit,负载位置上限,0x607D,0x02,RW,INTEGER32,32768,-32767,32768,cnt,
+22,Motor Maximum Speed RPM,电机最大转速/速度(RPM),0x6080,0x00,RW,UNS32,2000,1,4294967295,RPM,
+23,Profile Velocity,负载端轮廓速度,0x6081,0x00,RW,UNS32,10,1,40,RPM,改速度为输出端的速度
+24,Profle Acceleration,轮廓加速度,0x6083,0x00,RW,UNS32,50,1,200,RPM/S,
+25,Profile Deceleration,轮廓减速度,0x6084,0x00,RW,UNS32,50,1,200,RPM/S,
+26,Operation Mode Command,运行模式指令,0x6060,0x00,RW,INTEGER8,0,-128,127,-,说明：1-轮廓位置模式，3-轮廓速度模式，8周期同步位置模式，9周期同步速度模式，10周期同步电流模式
+27,Operation Mode Command display,当前运行模式指令,0x6060,0x00,RW,INTEGER8,0,-128,127,-,
+28,Velocity Target Value,速度目标值,0x60FF,0x00,RW,INTEGER32,0,-2147483648,2147483647,RPM,
+29,Velocity Actual Value,电机端速度当前值,0x606C,0x00,RO,INTEGER32,0,-2147483648,2147483647,RPM,
+30,Load Position Actual Value,负裁端位置当前值,0x6064,0x00,RO,INTEGER32,0,-32767,32768,cnt,
+31,Load Position Error Value,负端位置误差值,0x60F4,0x00,RO,INTEGER32,0,-32767,32768,cnt,
