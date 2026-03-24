@@ -3,18 +3,8 @@ import math
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from folding_mechanism.protocol import FoldMotorMode, FoldMotorProtocol
-from folding_mechanism.can_box.tzcan.devices.base import CANMessageTransmitter
-import folding_mechanism.can_box.tzcan.devices.tzethcan
-from folding_mechanism.algorithm.planar_3r_kinematics import (
-    ArmLengths,
-    DEFAULT_MOTOR_LIMITS_DEG,
-    MotorAngleLimitsDeg,
-    inverse_kinematics,
-    motor_angles_within_limits_deg,
-    motor_limits_deg_to_joint_limits,
-    solve_all_inverse_kinematics,
-)
+from folding_mechanism.algorithm.planar_3r_kinematics import DEFAULT_MOTOR_LIMITS_DEG
+from folding_mechanism.actuators import CanFeedbackClient, Controller, FoldingMechanismSolver
 
 
 def _angle_diff_deg(a: float, b: float) -> float:
@@ -74,277 +64,67 @@ class App:
             "visual_theta3_deg": 0.0,
         }
 
-    def _sign_map(self) -> dict[int, float]:
-        return {
-            int(self.config["l1_id"]): -1.0 if self.config["invert_l1"] else 1.0,
-            int(self.config["l2_id"]): -1.0 if self.config["invert_l2"] else 1.0,
-            int(self.config["l3_id"]): -1.0 if self.config["invert_l3"] else 1.0,
-        }
+    def _controller(self) -> Controller:
+        return Controller(config=self.config.copy())
 
-    def _lengths(self) -> ArmLengths:
-        return ArmLengths(float(self.config["l1_len_m"]), float(self.config["l2_len_m"]), float(self.config["l3_len_m"]))
-
-    def _motor_limits_deg(self) -> MotorAngleLimitsDeg:
-        l1_min = float(self.config["l1_min_deg"])
-        l1_max = float(self.config["l1_max_deg"])
-        l2_min = float(self.config["l2_min_deg"])
-        l2_max = float(self.config["l2_max_deg"])
-        l3_min = float(self.config["l3_min_deg"])
-        l3_max = float(self.config["l3_max_deg"])
-        return MotorAngleLimitsDeg(
-            l1=(min(l1_min, l1_max), max(l1_min, l1_max)),
-            l2=(min(l2_min, l2_max), max(l2_min, l2_max)),
-            l3=(min(l3_min, l3_max), max(l3_min, l3_max)),
-        )
-
-    def _current_tuple_rad(self) -> tuple[float, float, float]:
-        return (
-            math.radians(float(self.runtime["current_l1_deg"])),
-            math.radians(float(self.runtime["current_l2_deg"])),
-            math.radians(float(self.runtime["current_l3_deg"])),
-        )
-
-    def _pick_preview_candidate(self, candidates):
-        reachable = [c for c in candidates if c.reachable]
-        if not reachable:
-            return None
-        return min(reachable, key=lambda c: c.residual)
-
-    def _open_can(self):
-        tx_class, m_dev, ch0, _ = CANMessageTransmitter.open(
-            device="TZETHCAN",
-            baud_rate=1000000,
-            dbit_baud_rate=4000000,
-            channels=[2],
-            fd=True,
-        )
-        return tx_class, m_dev, tx_class(ch0)
-
-    def _read_current_positions_via_sync(self, tx, dev_ids: list[int], sign_by_dev: dict[int, float], timeout_sec: float = 1.5):
-        request_id, request_data = FoldMotorProtocol.encode_sync_frame()
-        tx._send_can_data(send_id=request_id, data_list=request_data, is_ext_frame=False, canfd_mode=True, brs=1)
-        start_time = time.time()
-        out: dict[int, float] = {}
-        wait_set = set(dev_ids)
-        while time.time() - start_time < timeout_sec and wait_set:
-            msg_tuple = tx._receive_can_data(timeout=0.05, return_msg=True)
-            if not msg_tuple:
-                continue
-            can_msg = msg_tuple[-1]
-            dev_id = can_msg.arbitration_id & 0xFF
-            if (can_msg.arbitration_id & 0xF00) != 0x300 or dev_id not in wait_set:
-                continue
-            parsed = FoldMotorProtocol.decode_feedback(can_msg.arbitration_id, list(can_msg.data))
-            out[dev_id] = parsed["position_deg"] * sign_by_dev.get(dev_id, 1.0)
-            wait_set.remove(dev_id)
-        return out
-
-    def _wait_targets(self, tx, can_id: int, data: list[int], targets: dict[int, float], timeout_sec: float, sign_by_dev: dict[int, float]) -> str:
-        start_time = time.time()
-        last_send_time = 0.0
-        reached = {k: False for k in targets}
-        lines: list[str] = []
-        while time.time() - start_time < timeout_sec:
-            if time.time() - last_send_time >= 0.01:
-                tx._send_can_data(send_id=can_id, data_list=data, is_ext_frame=False, canfd_mode=True, brs=1)
-                last_send_time = time.time()
-            msg_tuple = tx._receive_can_data(timeout=0.01, return_msg=True)
-            if not msg_tuple:
-                continue
-            can_msg = msg_tuple[-1]
-            for dev_id, target_pos in targets.items():
-                if can_msg.arbitration_id != (0x300 | dev_id):
-                    continue
-                parsed = FoldMotorProtocol.decode_feedback(can_msg.arbitration_id, list(can_msg.data))
-                current = parsed["position_deg"] * sign_by_dev.get(dev_id, 1.0)
-                err = abs(current - target_pos)
-                lines.append(f"电机{dev_id}: 当前{current:.2f} 目标{target_pos:.2f} 误差{err:.2f}")
-                if err < 1.0 and not reached[dev_id]:
-                    reached[dev_id] = True
-                if all(reached.values()):
-                    lines.append("全部到位")
-                    return "\n".join(lines)
-        pending = [d for d, ok in reached.items() if not ok]
-        lines.append(f"超时未到位: {pending}")
-        return "\n".join(lines)
-
-    def _solve_with_optional_can(self, tx=None):
-        cfg = self.config
-        sign_by_dev = self._sign_map()
-        l1_id, l2_id, l3_id = int(cfg["l1_id"]), int(cfg["l2_id"]), int(cfg["l3_id"])
-        cur_l1 = cur_l2 = cur_l3 = None
-        if cfg["auto_read_current"] and tx is not None:
-            m = self._read_current_positions_via_sync(tx, [l1_id, l2_id, l3_id], sign_by_dev, timeout_sec=1.5)
-            if l1_id in m and l2_id in m and l3_id in m:
-                cur_l1, cur_l2, cur_l3 = m[l1_id], m[l2_id], m[l3_id]
-        if cur_l1 is None:
-            cur_l1 = float(cfg["manual_cur_l1_deg"])
-        if cur_l2 is None:
-            cur_l2 = float(cfg["manual_cur_l2_deg"])
-        if cur_l3 is None:
-            cur_l3 = float(cfg["manual_cur_l3_deg"])
-        self.runtime["current_l1_deg"] = cur_l1
-        self.runtime["current_l2_deg"] = cur_l2
-        self.runtime["current_l3_deg"] = cur_l3
-        lengths = self._lengths()
-        motor_limits_deg = self._motor_limits_deg()
-        limits = motor_limits_deg_to_joint_limits(motor_limits_deg)
-        current = self._current_tuple_rad()
-        use_continuity = not bool(cfg["ignore_continuity"])
-        solved = inverse_kinematics(
-            xe=float(cfg["target_x_m"]),
-            ze=float(cfg["target_y_m"]),
-            phi=math.radians(float(cfg["target_phi_deg"])),
-            lengths=lengths,
-            limits=limits,
-            current_angles=current if use_continuity else None,
-        )
-        fallback_angles_deg = None
-        cands = solve_all_inverse_kinematics(
-            xe=float(cfg["target_x_m"]),
-            ze=float(cfg["target_y_m"]),
-            phi=math.radians(float(cfg["target_phi_deg"])),
-            lengths=lengths,
-            limits=limits,
-            current_angles=current,
-        )
-        self.runtime["last_candidates"] = [
-            {
-                "branch": c.branch,
-                "l1": round(math.degrees(c.theta1), 2),
-                "l2": round(math.degrees(c.theta2), 2),
-                "l3": round(math.degrees(c.theta3), 2),
-                "within_limits": c.within_limits,
-                "reason": c.reason,
-            }
-            for c in cands
-        ]
-        preview = self._pick_preview_candidate(cands)
-        if solved is None:
-            for c in cands:
-                c2_deg = math.degrees(c.theta2)
-                c3_deg = math.degrees(c.theta3)
-                if abs(abs(c2_deg) - 180.0) < 1e-2 and abs(abs(c3_deg) - 180.0) < 1e-2 and cfg["singular_home_fallback"]:
-                    home = (90.0, 0.0, 0.0)
-                    if motor_angles_within_limits_deg(home[0], home[1], home[2], motor_limits_deg):
-                        fallback_angles_deg = home
-                        self.runtime["last_message"] = "触发奇异点回退，使用90/0/0"
-                    break
-            if fallback_angles_deg is None:
-                if preview is not None:
-                    l1_preview = math.degrees(preview.theta1)
-                    l2_preview = math.degrees(preview.theta2)
-                    l3_preview = math.degrees(preview.theta3)
-                    self.runtime["solved_l1_deg"] = l1_preview
-                    self.runtime["solved_l2_deg"] = l2_preview
-                    self.runtime["solved_l3_deg"] = l3_preview
-                    self.runtime["visual_theta1_deg"] = l1_preview
-                    self.runtime["visual_theta2_deg"] = l2_preview
-                    self.runtime["visual_theta3_deg"] = l3_preview
-                    self.runtime["within_limits"] = bool(preview.within_limits)
-                    has_limit_valid = any(c.reachable and c.within_limits for c in cands)
-                    if preview.within_limits:
-                        problem = "当前无法运动到该点"
-                    else:
-                        detail = preview.reason if preview.reason else "电机约束或工作空间约束不满足"
-                        problem = f"{detail}，当前无法运动到该点"
-                    if has_limit_valid and not preview.within_limits:
-                        problem = "当前无法运动到该点"
-                    self.runtime["last_message"] = f"IK仅预览姿态: {problem}"
-                else:
-                    self.runtime["last_message"] = "IK失败"
-                    self.runtime["solved_l1_deg"] = None
-                    self.runtime["solved_l2_deg"] = None
-                    self.runtime["solved_l3_deg"] = None
-                    self.runtime["within_limits"] = False
-                    self.runtime["visual_theta1_deg"] = cur_l1
-                    self.runtime["visual_theta2_deg"] = cur_l2
-                    self.runtime["visual_theta3_deg"] = cur_l3
-                return None
-        if fallback_angles_deg is not None:
-            l1_deg, l2_deg, l3_deg = fallback_angles_deg
-        else:
-            l1_deg, l2_deg, l3_deg = (
-                math.degrees(solved.theta1),
-                math.degrees(solved.theta2),
-                math.degrees(solved.theta3),
-            )
-        within = motor_angles_within_limits_deg(l1_deg, l2_deg, l3_deg, motor_limits_deg)
-        self.runtime["within_limits"] = within
-        self.runtime["solved_l1_deg"] = l1_deg
-        self.runtime["solved_l2_deg"] = l2_deg
-        self.runtime["solved_l3_deg"] = l3_deg
-        self.runtime["visual_theta1_deg"] = l1_deg
-        self.runtime["visual_theta2_deg"] = l2_deg
-        self.runtime["visual_theta3_deg"] = l3_deg
-        self.runtime["last_message"] = "IK成功" if within else "IK结果超限"
-        if not within:
-            self.runtime["last_message"] = "IK仅预览姿态: 电机约束超限，当前无法运动到该点"
-            return None
-        return l1_deg, l2_deg, l3_deg, sign_by_dev
+    def _apply_controller_result(self, result: dict) -> None:
+        current_deg = result.get("current_deg")
+        if current_deg is not None:
+            self.runtime["current_l1_deg"] = current_deg[0]
+            self.runtime["current_l2_deg"] = current_deg[1]
+            self.runtime["current_l3_deg"] = current_deg[2]
+        solved_deg = result.get("solved_deg")
+        if solved_deg is not None:
+            self.runtime["solved_l1_deg"] = solved_deg[0]
+            self.runtime["solved_l2_deg"] = solved_deg[1]
+            self.runtime["solved_l3_deg"] = solved_deg[2]
+            self.runtime["visual_theta1_deg"] = solved_deg[0]
+            self.runtime["visual_theta2_deg"] = solved_deg[1]
+            self.runtime["visual_theta3_deg"] = solved_deg[2]
+        self.runtime["within_limits"] = result.get("within_limits")
+        self.runtime["last_candidates"] = result.get("candidates", [])
+        self.runtime["last_message"] = result.get("message", "ready")
 
     def solve_only(self):
         with self.lock:
-            tx_class = m_dev = tx = None
-            try:
-                if self.config["auto_read_current"]:
-                    tx_class, m_dev, tx = self._open_can()
-                return self._solve_with_optional_can(tx)
-            finally:
-                if tx_class and m_dev:
-                    tx_class.close_can_device(m_dev)
+            solver = FoldingMechanismSolver(config=self.config.copy())
+            sign_by_dev = solver.sign_map()
+            l1_id = int(self.config["l1_id"])
+            l2_id = int(self.config["l2_id"])
+            l3_id = int(self.config["l3_id"])
+            current_deg = None
+            if bool(self.config["auto_read_current"]):
+                tx_class = m_dev = tx = None
+                try:
+                    tx_class, m_dev, tx = CanFeedbackClient.open_device()
+                    feedback = CanFeedbackClient(tx)
+                    current_map = feedback.read_current_positions_via_sync(
+                        [l1_id, l2_id, l3_id], sign_by_dev=sign_by_dev, timeout_sec=1.5
+                    )
+                    if l1_id in current_map and l2_id in current_map and l3_id in current_map:
+                        current_deg = (current_map[l1_id], current_map[l2_id], current_map[l3_id])
+                finally:
+                    if tx_class and m_dev:
+                        tx_class.close_can_device(m_dev)
+            result = solver.solve(
+                float(self.config["target_x_m"]),
+                float(self.config["target_y_m"]),
+                float(self.config["target_phi_deg"]),
+                current_deg=current_deg,
+            )
+            self._apply_controller_result(result)
+            return result
 
     def move(self):
         with self.lock:
-            tx_class = m_dev = tx = None
-            try:
-                tx_class, m_dev, tx = self._open_can()
-                solved = self._solve_with_optional_can(tx if self.config["auto_read_current"] else None)
-                if solved is None:
-                    self.runtime["last_can_result"] = "未下发: 无可用IK结果"
-                    return
-                l1_deg, l2_deg, l3_deg, sign_by_dev = solved
-                l1_id, l2_id, l3_id = int(self.config["l1_id"]), int(self.config["l2_id"]), int(self.config["l3_id"])
-                cmds = [
-                    {
-                        "dev_id": l1_id,
-                        "mode": FoldMotorMode.PROFILE_POSITION,
-                        "enable": self.config["enable"],
-                        "brake_release": self.config["brake_release"],
-                        "clear_error": False,
-                        "target_p1": l1_deg * sign_by_dev.get(l1_id, 1.0),
-                        "target_p2": float(self.config["profile_acc_rpms"]),
-                        "ff_p": float(self.config["ff_speed_rpm"]),
-                    },
-                    {
-                        "dev_id": l2_id,
-                        "mode": FoldMotorMode.PROFILE_POSITION,
-                        "enable": self.config["enable"],
-                        "brake_release": self.config["brake_release"],
-                        "clear_error": False,
-                        "target_p1": l2_deg * sign_by_dev.get(l2_id, 1.0),
-                        "target_p2": float(self.config["profile_acc_rpms"]),
-                        "ff_p": float(self.config["ff_speed_rpm"]),
-                    },
-                    {
-                        "dev_id": l3_id,
-                        "mode": FoldMotorMode.PROFILE_POSITION,
-                        "enable": self.config["enable"],
-                        "brake_release": self.config["brake_release"],
-                        "clear_error": False,
-                        "target_p1": l3_deg * sign_by_dev.get(l3_id, 1.0),
-                        "target_p2": float(self.config["profile_acc_rpms"]),
-                        "ff_p": float(self.config["ff_speed_rpm"]),
-                    },
-                ]
-                can_id, data = FoldMotorProtocol.encode_multi_control(cmds)
-                targets = {l1_id: l1_deg, l2_id: l2_deg, l3_id: l3_deg}
-                can_result = self._wait_targets(tx, can_id, data, targets, float(self.config["timeout_sec"]), sign_by_dev)
-                self.runtime["last_can_result"] = can_result
-                self.runtime["last_message"] = "已下发并等待完成"
-            finally:
-                if tx_class and m_dev:
-                    tx_class.close_can_device(m_dev)
+            ctrl = self._controller()
+            result = ctrl.move(
+                float(self.config["target_x_m"]),
+                float(self.config["target_y_m"]),
+                float(self.config["target_phi_deg"]),
+            )
+            self._apply_controller_result(result)
+            self.runtime["last_can_result"] = result.get("can_result", "")
 
     def snapshot(self):
         with self.lock:
